@@ -123,6 +123,10 @@ On restart you'll see a log line like `IP for <clientId> changed from <old> to <
 - Node.js minimum raised to 18.20.4 (matches Homebridge 2.0 requirement)
 - Removed unused dependency (`@network-utils/arp-lookup`)
 - Updated `axios` to v1.x
+- **v2.1.1:**
+    - Fixes the "This plugin slows down Homebridge" warning when a fan is offline or slow to answer. Status requests now wait at most 2 seconds, and a fan known to be offline shows "No Response" immediately while the plugin keeps checking for it in the background.
+    - Commands sent to a fan now time out after 2.5 seconds instead of 5.
+    - When a fan's IP address changes, the new address is used right away instead of after the next status check.
 - **v2.1.0:**
     - Auto discovery rewritten: finds fans by asking each address directly, so it works with newer fans (whose hardware IDs no longer start with `C8:93:46`) and on systems where `ping` isn't permitted, such as Synology. Removes six old dependencies.
     - Live status updates: the Home app now reflects changes made with the remote or the Modern Forms app (`pollingInterval`, default 10 seconds).
