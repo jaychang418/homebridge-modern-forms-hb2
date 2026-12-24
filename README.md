@@ -7,7 +7,7 @@ Add support for [Modern Forms](https://modernforms.com) fans to HomeKit using Ho
 ## Requirements
 
 - Homebridge 1.6.0 or later (including Homebridge 2.0)
-- Node.js 20.15.1, 22, or 24
+- Node.js 20.15.1, 22, 24, or 26
 
 ## Installation
 
