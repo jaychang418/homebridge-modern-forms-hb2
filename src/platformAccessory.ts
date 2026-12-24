@@ -5,6 +5,10 @@ import { ModernFormsHttpClient, ResponsePayload, StaticPayload } from './utils/c
 
 const NUMBER_OF_FAN_SPEEDS = 6;
 
+// Longest a HomeKit status request may wait for the fan, in milliseconds.
+// Homebridge logs a "slows down Homebridge" warning after 3 seconds.
+const READ_TIMEOUT = 2000;
+
 export class ModernFormsPlatformAccessory {
   private client: ModernFormsHttpClient;
 
@@ -139,6 +143,7 @@ export class ModernFormsPlatformAccessory {
   updateIp(ip: string) {
     this.accessory.context.device.ip = ip;
     this.client.setIp(ip);
+    this.refreshing = undefined; // stop waiting on the old address
     this.refresh();
   }
 
@@ -177,20 +182,42 @@ export class ModernFormsPlatformAccessory {
   }
 
   // Ask the fan for its state and push any changes to the Home app.
-  // Only one request is in flight at a time; callers share it.
+  // Only one request is in flight at a time; callers share it. If the fan's IP
+  // changes meanwhile, the answer from the old address is ignored.
   private refresh(): Promise<void> {
     if (!this.refreshing) {
-      this.refreshing = this.client.get()
+      const refreshing: Promise<void> = this.client.get()
         .then(state => {
-          this.markReachable(true);
-          this.applyState(state);
+          if (this.refreshing === refreshing) {
+            this.markReachable(true);
+            this.applyState(state);
+          }
         })
-        .catch(error => this.markReachable(false, error))
+        .catch(error => {
+          if (this.refreshing === refreshing) {
+            this.markReachable(false, error);
+          }
+        })
         .finally(() => {
-          this.refreshing = undefined;
+          if (this.refreshing === refreshing) {
+            this.refreshing = undefined;
+          }
         });
+      this.refreshing = refreshing;
     }
     return this.refreshing;
+  }
+
+  // Wait for the fan's state, but no longer than READ_TIMEOUT. Returns false if
+  // time ran out; the request carries on and updates the tiles when it finishes.
+  private async refreshInTime(): Promise<boolean> {
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<boolean>(resolve => {
+      timer = setTimeout(() => resolve(false), READ_TIMEOUT);
+    });
+    const inTime = await Promise.race([this.refresh().then(() => true), timeout]);
+    clearTimeout(timer);
+    return inTime;
   }
 
   // Store the fan's state and update the tiles to match.
@@ -205,10 +232,16 @@ export class ModernFormsPlatformAccessory {
   }
 
   // Answer a HomeKit status request: from the last check if live updates are
-  // on, otherwise by asking the fan. Shows "No Response" if the fan is offline.
+  // on, otherwise by asking the fan. Shows "No Response" if the fan is offline
+  // or too slow. Must answer quickly, as a slow read holds up all of Homebridge.
   private async readState(): Promise<ResponsePayload> {
-    if (!(this.platform.pollingInterval > 0 && this.state && this.reachable)) {
-      await this.refresh();
+    if (!this.reachable) {
+      // Known to be offline: say so now, and check again in the background.
+      this.refresh();
+      throw this.noResponse();
+    }
+    if (!(this.platform.pollingInterval > 0 && this.state) && !await this.refreshInTime()) {
+      throw this.noResponse();
     }
     if (!this.state || !this.reachable) {
       throw this.noResponse();
@@ -218,6 +251,7 @@ export class ModernFormsPlatformAccessory {
 
   // Send a change to the fan. Shows "No Response" if the fan is offline.
   private async send(payload: Parameters<ModernFormsHttpClient['update']>[0]): Promise<void> {
+    const ip = this.accessory.context.device.ip;
     try {
       const reply = await this.client.update(payload);
       this.markReachable(true);
@@ -225,7 +259,10 @@ export class ModernFormsPlatformAccessory {
         this.state = { ...this.state, ...payload, ...(reply?.clientId ? reply : {}) };
       }
     } catch (error) {
-      this.markReachable(false, error);
+      // A failure at an old address says nothing about the new one.
+      if (ip === this.accessory.context.device.ip) {
+        this.markReachable(false, error);
+      }
       throw this.noResponse();
     }
   }

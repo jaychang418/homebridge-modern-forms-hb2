@@ -27,6 +27,10 @@ const BATCH_TIME = Math.floor(1000 / 60);
 // so HomeKit shows "No Response" instead of waiting forever.
 const REQUEST_TIMEOUT = 5000;
 
+// Commands get less time, because HomeKit is waiting on them: Homebridge logs a
+// "slows down Homebridge" warning for anything that takes longer than 3 seconds.
+const UPDATE_TIMEOUT = 2500;
+
 export class ModernFormsHttpClient {
   private nextUpdatePayloads: RequestPayload[] = []
   private nextUpdateCallbacks: Array<(promise: Promise<ResponsePayload>) => void> = []
@@ -36,9 +40,12 @@ export class ModernFormsHttpClient {
   // PRIVATE
 
   // Send one command (or status query) to the fan and return its reply.
-  private request<T = ResponsePayload>(payload: RequestPayload & { queryDynamicShadowData?: 1, queryStaticShadowData?: 1 }) {
+  private request<T = ResponsePayload>(
+    payload: RequestPayload & { queryDynamicShadowData?: 1, queryStaticShadowData?: 1 },
+    timeout = REQUEST_TIMEOUT,
+  ) {
     return axios
-      .post<T>(`http://${this.ip}/mf`, payload, { timeout: REQUEST_TIMEOUT })
+      .post<T>(`http://${this.ip}/mf`, payload, { timeout })
       .then(res => res.data);
   }
 
@@ -47,6 +54,7 @@ export class ModernFormsHttpClient {
   // Point this client at a new address, e.g. after the fan's IP changed.
   public setIp(ip: string) {
     this.ip = ip;
+    this.get.clear(); // don't reuse a request made to the old address
   }
 
   // Ask the fan for its current state (on/off, speed, light...).
@@ -74,7 +82,7 @@ export class ModernFormsHttpClient {
         this.nextUpdatePayloads = [];
         this.nextUpdateCallbacks = [];
 
-        const promise = this.request(payload);
+        const promise = this.request(payload, UPDATE_TIMEOUT);
 
         callbacks.forEach(callback => callback(promise));
       }, BATCH_TIME);
